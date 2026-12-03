@@ -43,11 +43,14 @@ The `fl-unfreeze` watchdog checks every 5 s whether FL's main thread is stuck in
 | Stock Wine 11.19 | stack overflows and hangs in every block of 10,000 cases |
 | earlier patched DLL (Wine 11.9) | hangs in every block, first one at seed 940 |
 | patched DLL of 2026-10-13 | 240,000 cases without a failure (another 120,000 after the performance fix); later found to crash on seed 371,335 |
-| current patched DLL (2026-11-26) | seeds 0–460,000 without a failure |
+| patched DLL of 2026-11-26 | seeds 0–460,000 without a failure |
+| current patched DLL (2026-12-03) | seeds 0–100,000 without a failure; with signed zeros (`tools/d2d1_fuzz_signedzero.cpp`) seeds 0–100,000 without a failure |
 
 **Large regular paths** (`tools/d2d1_pathgen.py` + `tools/d2d1_runpath.exe`): unpatched Wine overflows the stack from `band 9500`, the 2026-10-13 DLL from `band 25000`; the current DLL closes all eight families at 10,000 vertices and `bandw` at 30,000.
 
 **Wine test suite** `dlls/d2d1/tests`: 17,475 tests, identical results for stock and patched (0 failures in a clean prefix).
+
+**Serum 2 wavetable editor** (2026-12-03, trigger from [bug 60115, comment 5](https://bugs.winehq.org/show_bug.cgi?id=60115#c5)): in FL Studio 2026 with one Serum 2 instance, clicking the pencil icon of oscillator A overflows the stack with unpatched Wine 11.23 (2 of 2 runs; the last d2d call is `Close()` on a flat 881-point line with y = -0.0). With the 2026-11-26 DLL and with the 2026-12-03 DLL the editor opens; with the 2026-12-03 DLL d2d1 no longer even reaches its error paths for it.
 
 **Memory:** creating and releasing 2,000 path geometries - Wine 11.9 DLL +35 MB, 11.19 DLL +0.2 MB. In FL (11.19 DLL) with a project and the Serum 2 interface open for 15 min: RSS 6886 → 6892 MB.
 

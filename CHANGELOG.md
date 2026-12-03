@@ -4,6 +4,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### d2d1: signed zeros, Serum 2 wavetable editor (2026-12-03)
+- d2d1: vertices that only differ in the sign of zero (`-0.0` / `0.0`) are now treated as the same vertex in all three duplicate checks. This is what crashed FL with unpatched Wine when Serum 2's wavetable editor was opened (reported in Wine bug 60115, comment 5); the previous DLL already survived it, this one avoids the degenerate geometry altogether.
+- d2d1: a figure vertex missing from the sorted vertex list (seen with NaN coordinates) no longer leads to a page fault; the geometry's fill fails with `E_FAIL` instead.
+- New `assets/d2d1.dll.patched` (MD5 `f4f003c4`); the launcher installs it on the next start. Verified: fuzzer seeds 0–100,000 with and without signed zeros, 27 known cases (none worse than before), Wine test suite unchanged, FL Studio 2026 with Serum 2.
+- `tools/d2d1_signed_zero.cpp` (four-point reproducer) and `tools/d2d1_fuzz_signedzero.cpp` (fuzzer with random signed zeros).
+
 ### d2d1: two more crash fixes (2026-11-26)
 - d2d1: the edge walk in `d2d_cdt_cut_edges` no longer destroys an edge twice when degenerate geometry makes it cycle. The previous patch version crashed there (fuzzer seed 371,335) where unpatched Wine only returned `E_FAIL`; this affected the installed DLL too.
 - d2d1: `d2d_cdt_fixup` no longer recurses once per triangle, which overflowed the stack on large regular paths (two rows of ~25,000 vertices), even with the previous patch.

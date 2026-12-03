@@ -7,6 +7,8 @@
 #   wine build/clap_guitest.exe "C:\\Program Files\\Common Files\\CLAP\\Diopser.clap" 10
 #   wine build/vst2_guitest.exe "C:\\VST\\CamelCrusher.dll" 10
 #   WINEDLLOVERRIDES=d2d1=n wine build/d2d1_fuzz.exe 1 10000
+#   WINEDLLOVERRIDES=d2d1=n wine build/d2d1_fuzz_signedzero.exe 0 10000
+#   WINEDLLOVERRIDES=d2d1=n wine build/d2d1_signed_zero.exe
 #   ./d2d1_pathgen.py band 20000 > band.txt && WINEDLLOVERRIDES=d2d1=n wine build/d2d1_runpath.exe band.txt
 
 CC       := x86_64-w64-mingw32-gcc
@@ -14,7 +16,7 @@ CXX      := x86_64-w64-mingw32-g++
 CLAP_INC ?= clap/include
 OUT      := build
 
-all: $(OUT)/clap_guitest.exe $(OUT)/vst2_guitest.exe $(OUT)/d2d1_fuzz.exe $(OUT)/d2d1_strokebench.exe $(OUT)/d2d1_runpath.exe
+all: $(OUT)/clap_guitest.exe $(OUT)/vst2_guitest.exe $(OUT)/d2d1_fuzz.exe $(OUT)/d2d1_strokebench.exe $(OUT)/d2d1_runpath.exe $(OUT)/d2d1_fuzz_signedzero.exe $(OUT)/d2d1_signed_zero.exe
 
 $(OUT):
 	mkdir -p $@
@@ -26,6 +28,12 @@ $(OUT)/vst2_guitest.exe: vst2_guitest.c | $(OUT)
 	$(CC) -O2 -o $@ $< -luser32 -lgdi32 -static
 
 $(OUT)/d2d1_fuzz.exe: d2d1_fuzz.cpp | $(OUT)
+	$(CXX) -O2 -o $@ $< -ld2d1 -static
+
+$(OUT)/d2d1_fuzz_signedzero.exe: d2d1_fuzz_signedzero.cpp | $(OUT)
+	$(CXX) -O2 -o $@ $< -ld2d1 -static
+
+$(OUT)/d2d1_signed_zero.exe: d2d1_signed_zero.cpp | $(OUT)
 	$(CXX) -O2 -o $@ $< -ld2d1 -static
 
 $(OUT)/d2d1_strokebench.exe: d2d1_strokebench.cpp | $(OUT)
