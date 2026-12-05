@@ -1,0 +1,497 @@
+diff --git a/dlls/d2d1/d2d1_private.h b/dlls/d2d1/d2d1_private.h
+index ba6cea78..105c5011 100644
+--- a/dlls/d2d1/d2d1_private.h
++++ b/dlls/d2d1/d2d1_private.h
+@@ -139,6 +139,13 @@ struct d2d_vs_cb
+     } transform_geometry;
+     struct d2d_vec4 transform_rtx;
+     struct d2d_vec4 transform_rty;
++    struct
++    {
++        float miter_limit;
++        UINT32 line_join;
++        UINT32 start_cap;
++        UINT32 end_cap;
++    } stroke;
+ };
+ 
+ struct d2d_device_context_ops
+@@ -516,7 +523,16 @@ struct d2d_curve_vertex
+ 
+ struct d2d_face
+ {
+-    UINT16 v[3];
++    UINT32 v[3];
++};
++
++enum d2d_outline_vertex_type
++{
++    D2D_OUTLINE_VERTEX_SEGMENT,
++    D2D_OUTLINE_VERTEX_JOIN,
++    D2D_OUTLINE_VERTEX_START_CAP,
++    D2D_OUTLINE_VERTEX_END_CAP,
++    D2D_OUTLINE_VERTEX_CENTRE,
+ };
+ 
+ struct d2d_outline_vertex
+@@ -524,6 +540,8 @@ struct d2d_outline_vertex
+     D2D1_POINT_2F position;
+     D2D1_POINT_2F prev;
+     D2D1_POINT_2F next;
++    /* x: position along the join or cap, from 0.0 to 1.0; y: enum d2d_outline_vertex_type. */
++    D2D1_POINT_2F param;
+ };
+ 
+ struct d2d_curve_outline_vertex
+diff --git a/dlls/d2d1/device.c b/dlls/d2d1/device.c
+index 552d6d4c..efaf5c58 100644
+--- a/dlls/d2d1/device.c
++++ b/dlls/d2d1/device.c
+@@ -144,7 +144,7 @@ static void d2d_device_context_draw(struct d2d_device_context *render_target, en
+ 
+     ID3D11DeviceContext1_IASetInputLayout(context, shape_resources->il);
+     ID3D11DeviceContext1_IASetPrimitiveTopology(context, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+-    ID3D11DeviceContext1_IASetIndexBuffer(context, ib, DXGI_FORMAT_R16_UINT, 0);
++    ID3D11DeviceContext1_IASetIndexBuffer(context, ib, DXGI_FORMAT_R32_UINT, 0);
+     offset = 0;
+     ID3D11DeviceContext1_IASetVertexBuffers(context, 0, 1, &vb, &vb_stride, &offset);
+     ID3D11DeviceContext1_VSSetConstantBuffers(context, 0, 1, &vs_cb);
+@@ -802,7 +802,7 @@ static HRESULT d2d_device_context_update_ps_cb(struct d2d_device_context *contex
+ }
+ 
+ static HRESULT d2d_device_context_update_vs_cb(struct d2d_device_context *context,
+-        const D2D_MATRIX_3X2_F *geometry_transform, float stroke_width)
++        const D2D_MATRIX_3X2_F *geometry_transform, float stroke_width, const struct d2d_stroke_style *stroke_style)
+ {
+     D3D11_MAPPED_SUBRESOURCE map_desc;
+     ID3D11DeviceContext *d3d_context;
+@@ -831,6 +831,21 @@ static HRESULT d2d_device_context_update_vs_cb(struct d2d_device_context *contex
+     cb_data->transform_geometry._32 = geometry_transform->_32;
+     cb_data->transform_geometry.stroke_width = stroke_width;
+ 
++    if (stroke_style)
++    {
++        cb_data->stroke.miter_limit = stroke_style->desc.miterLimit;
++        cb_data->stroke.line_join = stroke_style->desc.lineJoin;
++        cb_data->stroke.start_cap = stroke_style->desc.startCap;
++        cb_data->stroke.end_cap = stroke_style->desc.endCap;
++    }
++    else
++    {
++        cb_data->stroke.miter_limit = 10.0f;
++        cb_data->stroke.line_join = D2D1_LINE_JOIN_MITER;
++        cb_data->stroke.start_cap = D2D1_CAP_STYLE_FLAT;
++        cb_data->stroke.end_cap = D2D1_CAP_STYLE_FLAT;
++    }
++
+     w = &context->drawing_state.transform;
+ 
+     tmp_x = context->desc.dpiX / 96.0f;
+@@ -852,14 +867,15 @@ static HRESULT d2d_device_context_update_vs_cb(struct d2d_device_context *contex
+ }
+ 
+ static void d2d_device_context_draw_geometry(struct d2d_device_context *render_target,
+-        const struct d2d_geometry *geometry, struct d2d_brush *brush, float stroke_width)
++        const struct d2d_geometry *geometry, struct d2d_brush *brush, float stroke_width,
++        const struct d2d_stroke_style *stroke_style)
+ {
+     D3D11_SUBRESOURCE_DATA buffer_data;
+     D3D11_BUFFER_DESC buffer_desc;
+     ID3D11Buffer *ib, *vb;
+     HRESULT hr;
+ 
+-    if (FAILED(hr = d2d_device_context_update_vs_cb(render_target, &geometry->transform, stroke_width)))
++    if (FAILED(hr = d2d_device_context_update_vs_cb(render_target, &geometry->transform, stroke_width, stroke_style)))
+     {
+         WARN("Failed to update vs constant buffer, hr %#lx.\n", hr);
+         return;
+@@ -999,16 +1015,15 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawGeometry(ID2D1DeviceContext
+         return;
+     }
+ 
+-    if (stroke_style)
+-        FIXME("Ignoring stroke style %p.\n", stroke_style);
+-
+     if (stroke_style_impl)
+     {
++        if (stroke_style_impl->desc.dashStyle != D2D1_DASH_STYLE_SOLID)
++            FIXME("Ignoring dash style %#x.\n", stroke_style_impl->desc.dashStyle);
+         if (stroke_style_impl->desc.transformType == D2D1_STROKE_TRANSFORM_TYPE_FIXED)
+             stroke_width /= context->drawing_state.transform.m11;
+     }
+ 
+-    d2d_device_context_draw_geometry(context, geometry_impl, brush_impl, stroke_width);
++    d2d_device_context_draw_geometry(context, geometry_impl, brush_impl, stroke_width, stroke_style_impl);
+ }
+ 
+ static void d2d_device_context_fill_geometry(struct d2d_device_context *render_target,
+@@ -1026,7 +1041,7 @@ static void d2d_device_context_fill_geometry(struct d2d_device_context *render_t
+     buffer_data.SysMemPitch = 0;
+     buffer_data.SysMemSlicePitch = 0;
+ 
+-    if (FAILED(hr = d2d_device_context_update_vs_cb(render_target, &geometry->transform, 0.0f)))
++    if (FAILED(hr = d2d_device_context_update_vs_cb(render_target, &geometry->transform, 0.0f, NULL)))
+     {
+         WARN("Failed to update vs constant buffer, hr %#lx.\n", hr);
+         return;
+@@ -3743,6 +3758,7 @@ static const D3D11_INPUT_ELEMENT_DESC shape_il_desc_outline[] =
+     {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+     {"PREV", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0},
+     {"NEXT", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0},
++    {"PARAM", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
+ };
+ static const D3D11_INPUT_ELEMENT_DESC shape_il_desc_curve_outline[] =
+ {
+@@ -3767,6 +3783,10 @@ static const char shape_vs_code_outline[] =
+     "float stroke_width;\n"
+     "float4 transform_rtx;\n"
+     "float4 transform_rty;\n"
++    "float miter_limit;\n"
++    "uint line_join;\n"
++    "uint start_cap;\n"
++    "uint end_cap;\n"
+     "\n"
+     "struct output\n"
+     "{\n"
+@@ -3776,6 +3796,82 @@ static const char shape_vs_code_outline[] =
+     "    float4 position : SV_POSITION;\n"
+     "};\n"
+     "\n"
++    "float2 rotate(float2 v, float a)\n"
++    "{\n"
++    "    float s, c;\n"
++    "\n"
++    "    sincos(a, s, c);\n"
++    "    return float2(v.x * c - v.y * s, v.x * s + v.y * c);\n"
++    "}\n"
++    "\n"
++    "/* Walks along three edges: a → b → c → d, with the corners at t = ⅓ and t = ⅔. */\n"
++    "float2 polyline3(float2 a, float2 b, float2 c, float2 d, float t)\n"
++    "{\n"
++    "    if (t <= 1.0f / 3.0f)\n"
++    "        return lerp(a, b, 3.0f * t);\n"
++    "    if (t <= 2.0f / 3.0f)\n"
++    "        return lerp(b, c, 3.0f * t - 1.0f);\n"
++    "    return lerp(c, d, 3.0f * t - 2.0f);\n"
++    "}\n"
++    "\n"
++    "/* Offset of a point on the outside of a join, in units of ½w. q̂ₚᵣₑᵥ and q̂ₙₑₓₜ\n"
++    " * point from P₀ to the previous and next vertex. The fan goes from the\n"
++    " * outer normal n̂₀ of the incoming segment to the outer normal n̂₁ of the\n"
++    " * outgoing segment. */\n"
++    "float2 join_offset(float2 q_prev, float2 q_next, float t)\n"
++    "{\n"
++    "    float2 d_in = -q_prev, d_out = q_next, n0, n1, c0, c1;\n"
++    "    float cross_d, turn, half_turn, a, a_limit;\n"
++    "\n"
++    "    cross_d = d_in.x * d_out.y - d_in.y * d_out.x;\n"
++    "    /* A reversal turns around the front of the incoming segment. */\n"
++    "    if (cross_d == 0.0f && dot(d_in, d_out) < 0.0f)\n"
++    "        turn = -3.14159265f;\n"
++    "    else\n"
++    "        turn = atan2(cross_d, dot(d_in, d_out));\n"
++    "    /* The outside of a left turn is on the right side. */\n"
++    "    n0 = turn > 0.0f ? float2(d_in.y, -d_in.x) : float2(-d_in.y, d_in.x);\n"
++    "    n1 = turn > 0.0f ? float2(d_out.y, -d_out.x) : float2(-d_out.y, d_out.x);\n"
++    "\n"
++    "    if (line_join == 2) /* D2D1_LINE_JOIN_ROUND */\n"
++    "        return rotate(n0, t * turn);\n"
++    "    if (line_join == 1) /* D2D1_LINE_JOIN_BEVEL */\n"
++    "        return lerp(n0, n1, t);\n"
++    "\n"
++    "    /* The miter extends both offset lines by a = tan(½θ) up to the miter point.\n"
++    "     * The miter limit is the largest allowed distance of the miter point from\n"
++    "     * P₀; along the bisector, the offset lines reach it at\n"
++    "     * a = (limit - cos(½θ)) / sin(½θ). */\n"
++    "    half_turn = abs(0.5f * turn);\n"
++    "    a_limit = sin(half_turn) > 0.0f ? (max(miter_limit, 1.0f) - cos(half_turn)) / sin(half_turn) : 0.0f;\n"
++    "    a = cos(half_turn) > 1e-6f ? tan(half_turn) : a_limit + 1.0f;\n"
++    "    if (a > a_limit)\n"
++    "    {\n"
++    "        if (line_join == 3) /* D2D1_LINE_JOIN_MITER_OR_BEVEL */\n"
++    "            return lerp(n0, n1, t);\n"
++    "        /* D2D1_LINE_JOIN_MITER: clip the miter at the miter limit. */\n"
++    "        a = a_limit;\n"
++    "    }\n"
++    "    c0 = n0 + a * d_in;\n"
++    "    c1 = n1 - a * d_out;\n"
++    "    return polyline3(n0, c0, c1, n1, t);\n"
++    "}\n"
++    "\n"
++    "/* Offset of a point on a cap, in units of ½w. d̂ points into the segment. */\n"
++    "float2 cap_offset(float2 d, uint cap, float t)\n"
++    "{\n"
++    "    float2 n0 = float2(-d.y, d.x), n1 = -n0;\n"
++    "\n"
++    "    if (cap == 1) /* D2D1_CAP_STYLE_SQUARE */\n"
++    "        return polyline3(n0, n0 - d, n1 - d, n1, t);\n"
++    "    if (cap == 2) /* D2D1_CAP_STYLE_ROUND */\n"
++    "        return rotate(n0, t * 3.14159265f);\n"
++    "    if (cap == 3) /* D2D1_CAP_STYLE_TRIANGLE */\n"
++    "        return t <= 0.5f ? lerp(n0, -d, 2.0f * t) : lerp(-d, n1, 2.0f * t - 1.0f);\n"
++    "    /* D2D1_CAP_STYLE_FLAT */\n"
++    "    return lerp(n0, n1, t);\n"
++    "}\n"
++    "\n"
+     "/* The lines PₚᵣₑᵥP₀ and P₀Pₙₑₓₜ, both offset by ±½w, intersect each other at:\n"
+     " *\n"
+     " *   Pᵢ = P₀ ± w · ½q⃑ᵢ.\n"
+@@ -3785,7 +3881,8 @@ static const char shape_vs_code_outline[] =
+     " *   q⃑ᵢ = q̂ₚᵣₑᵥ⊥ + tan(½θ) · -q̂ₚᵣₑᵥ\n"
+     " *   θ  = ∠PₚᵣₑᵥP₀Pₙₑₓₜ\n"
+     " *   q⃑ₚᵣₑᵥ = P₀ - Pₚᵣₑᵥ */\n"
+-    "void main(float2 position : POSITION, float2 prev : PREV, float2 next : NEXT, out struct output o)\n"
++    "void main(float2 position : POSITION, float2 prev : PREV, float2 next : NEXT, float2 param : PARAM,\n"
++    "        out struct output o)\n"
+     "{\n"
+     "    float2 q_prev, q_next, v_p, q_i;\n"
+     "    float2x2 geom;\n"
+@@ -3797,11 +3894,26 @@ static const char shape_vs_code_outline[] =
+     "    q_prev = normalize(mul(geom, prev));\n"
+     "    q_next = normalize(mul(geom, next));\n"
+     "\n"
+-    "    /* tan(½θ) = sin(θ) / (1 + cos(θ))\n"
+-    "     *         = (q̂ₚᵣₑᵥ⊥ · q̂ₙₑₓₜ) / (1 + (q̂ₚᵣₑᵥ · q̂ₙₑₓₜ)) */\n"
+-    "    v_p = float2(-q_prev.y, q_prev.x);\n"
+-    "    l = -dot(v_p, q_next) / (1.0f + dot(q_prev, q_next));\n"
+-    "    q_i = l * q_prev + v_p;\n"
++    "    if (param.y == 1.0f)\n"
++    "    {\n"
++    "        q_i = join_offset(q_prev, q_next, param.x);\n"
++    "    }\n"
++    "    else if (param.y == 2.0f || param.y == 3.0f)\n"
++    "    {\n"
++    "        q_i = cap_offset(q_prev, param.y == 2.0f ? start_cap : end_cap, param.x);\n"
++    "    }\n"
++    "    else if (param.y == 4.0f)\n"
++    "    {\n"
++    "        q_i = float2(0.0f, 0.0f);\n"
++    "    }\n"
++    "    else\n"
++    "    {\n"
++    "        /* tan(½θ) = sin(θ) / (1 + cos(θ))\n"
++    "         *         = (q̂ₚᵣₑᵥ⊥ · q̂ₙₑₓₜ) / (1 + (q̂ₚᵣₑᵥ · q̂ₙₑₓₜ)) */\n"
++    "        v_p = float2(-q_prev.y, q_prev.x);\n"
++    "        l = -dot(v_p, q_next) / (1.0f + dot(q_prev, q_next));\n"
++    "        q_i = l * q_prev + v_p;\n"
++    "    }\n"
+     "\n"
+     "    o.b = float4(0.0, 0.0, 0.0, 0.0);\n"
+     "\n"
+@@ -4252,7 +4364,7 @@ static HRESULT d2d_device_context_init(struct d2d_device_context *render_target,
+         { 1.0f,  1.0f},
+         { 1.0f, -1.0f},
+     };
+-    static const UINT16 indices[] = {0, 1, 2, 2, 1, 3};
++    static const UINT32 indices[] = {0, 1, 2, 2, 1, 3};
+     static const D3D_FEATURE_LEVEL feature_levels = D3D_FEATURE_LEVEL_10_0;
+ 
+     render_target->ID2D1DeviceContext6_iface.lpVtbl = &d2d_device_context_vtbl;
+diff --git a/dlls/d2d1/geometry.c b/dlls/d2d1/geometry.c
+index 704170fb..57cb1b4d 100644
+--- a/dlls/d2d1/geometry.c
++++ b/dlls/d2d1/geometry.c
+@@ -298,7 +298,7 @@ static void d2d_curve_vertex_set(struct d2d_curve_vertex *b,
+     b->texcoord.sign = sign;
+ }
+ 
+-static void d2d_face_set(struct d2d_face *f, UINT16 v0, UINT16 v1, UINT16 v2)
++static void d2d_face_set(struct d2d_face *f, UINT32 v0, UINT32 v1, UINT32 v2)
+ {
+     f->v[0] = v0;
+     f->v[1] = v1;
+@@ -311,6 +311,16 @@ static void d2d_outline_vertex_set(struct d2d_outline_vertex *v, float x, float
+     d2d_point_set(&v->position, x, y);
+     d2d_point_set(&v->prev, prev_x, prev_y);
+     d2d_point_set(&v->next, next_x, next_y);
++    d2d_point_set(&v->param, 0.0f, D2D_OUTLINE_VERTEX_SEGMENT);
++}
++
++static void d2d_outline_vertex_set_fan(struct d2d_outline_vertex *v, const D2D1_POINT_2F *p,
++        const D2D1_POINT_2F *prev, const D2D1_POINT_2F *next, float t, enum d2d_outline_vertex_type type)
++{
++    v->position = *p;
++    v->prev = *prev;
++    v->next = *next;
++    d2d_point_set(&v->param, t, type);
+ }
+ 
+ static void d2d_curve_outline_vertex_set(struct d2d_curve_outline_vertex *a, const D2D1_POINT_2F *position,
+@@ -3031,17 +3041,20 @@ static BOOL d2d_path_geometry_add_figure(struct d2d_geometry *geometry)
+     return TRUE;
+ }
+ 
+-static BOOL d2d_geometry_outline_add_join(struct d2d_geometry *geometry,
+-        const D2D1_POINT_2F *prev, const D2D1_POINT_2F *p0, const D2D1_POINT_2F *next)
++/* Joins and caps are drawn as a fan of triangles around the vertex. The
++ * vertex shader places the fan vertices according to the line join and cap
++ * styles of the stroke style, so the same outline can be drawn with any
++ * stroke style. */
++static BOOL d2d_geometry_outline_add_fan(struct d2d_geometry *geometry, const D2D1_POINT_2F *p0,
++        const D2D1_POINT_2F *prev, const D2D1_POINT_2F *next, unsigned int count, enum d2d_outline_vertex_type type)
+ {
+-    static const D2D1_POINT_2F origin = {0.0f, 0.0f};
+     struct d2d_outline_vertex *v;
+     struct d2d_face *f;
+     size_t base_idx;
+-    float ccw;
++    unsigned int i;
+ 
+     if (!d2d_array_reserve((void **)&geometry->outline.vertices, &geometry->outline.vertices_size,
+-            geometry->outline.vertex_count + 4, sizeof(*geometry->outline.vertices)))
++            geometry->outline.vertex_count + count + 2, sizeof(*geometry->outline.vertices)))
+     {
+         ERR("Failed to grow outline vertices array.\n");
+         return FALSE;
+@@ -3050,46 +3063,65 @@ static BOOL d2d_geometry_outline_add_join(struct d2d_geometry *geometry,
+     v = &geometry->outline.vertices[base_idx];
+ 
+     if (!d2d_array_reserve((void **)&geometry->outline.faces, &geometry->outline.faces_size,
+-            geometry->outline.face_count + 2, sizeof(*geometry->outline.faces)))
++            geometry->outline.face_count + count, sizeof(*geometry->outline.faces)))
+     {
+         ERR("Failed to grow outline faces array.\n");
+         return FALSE;
+     }
+     f = &geometry->outline.faces[geometry->outline.face_count];
+ 
+-    ccw = d2d_point_ccw(&origin, prev, next);
+-    if (ccw == 0.0f)
+-    {
+-        d2d_outline_vertex_set(&v[0], p0->x, p0->y, -prev->x, -prev->y, -prev->x, -prev->y);
+-        d2d_outline_vertex_set(&v[1], p0->x, p0->y,  prev->x,  prev->y,  prev->x,  prev->y);
+-        d2d_outline_vertex_set(&v[2], p0->x + 25.0f * -prev->x, p0->y + 25.0f * -prev->y,
+-                 prev->x,  prev->y,  prev->x,  prev->y);
+-        d2d_outline_vertex_set(&v[3], p0->x + 25.0f * -prev->x, p0->y + 25.0f * -prev->y,
+-                -prev->x, -prev->y, -prev->x, -prev->y);
+-    }
+-    else if (ccw < 0.0f)
+-    {
+-        d2d_outline_vertex_set(&v[0], p0->x, p0->y,  next->x,  next->y, -prev->x, -prev->y);
+-        d2d_outline_vertex_set(&v[1], p0->x, p0->y, -next->x, -next->y, -next->x, -next->y);
+-        d2d_outline_vertex_set(&v[2], p0->x, p0->y, -next->x, -next->y,  prev->x,  prev->y);
+-        d2d_outline_vertex_set(&v[3], p0->x, p0->y,  prev->x,  prev->y,  prev->x,  prev->y);
+-    }
+-    else
+-    {
+-        d2d_outline_vertex_set(&v[0], p0->x, p0->y,  prev->x,  prev->y, -next->x, -next->y);
+-        d2d_outline_vertex_set(&v[1], p0->x, p0->y, -prev->x, -prev->y, -prev->x, -prev->y);
+-        d2d_outline_vertex_set(&v[2], p0->x, p0->y, -prev->x, -prev->y,  next->x,  next->y);
+-        d2d_outline_vertex_set(&v[3], p0->x, p0->y,  next->x,  next->y,  next->x,  next->y);
+-    }
+-    geometry->outline.vertex_count += 4;
++    d2d_outline_vertex_set_fan(&v[0], p0, prev, next, 0.0f, D2D_OUTLINE_VERTEX_CENTRE);
++    for (i = 0; i <= count; ++i)
++        d2d_outline_vertex_set_fan(&v[i + 1], p0, prev, next, (float)i / count, type);
++    geometry->outline.vertex_count += count + 2;
+ 
+-    d2d_face_set(&f[0], base_idx + 1, base_idx + 0, base_idx + 2);
+-    d2d_face_set(&f[1], base_idx + 2, base_idx + 0, base_idx + 3);
+-    geometry->outline.face_count += 2;
++    for (i = 0; i < count; ++i)
++        d2d_face_set(&f[i], base_idx, base_idx + i + 1, base_idx + i + 2);
++    geometry->outline.face_count += count;
+ 
+     return TRUE;
+ }
+ 
++/* "dir" is the direction of the segment at "p0", pointing into the segment. */
++static BOOL d2d_geometry_outline_add_cap(struct d2d_geometry *geometry,
++        const D2D1_POINT_2F *p0, const D2D1_POINT_2F *dir, BOOL end)
++{
++    D2D1_POINT_2F d = *dir;
++
++    if (d.x == 0.0f && d.y == 0.0f)
++        return TRUE;
++    d2d_point_normalise(&d);
++
++    return d2d_geometry_outline_add_fan(geometry, p0, &d, &d, 12,
++            end ? D2D_OUTLINE_VERTEX_END_CAP : D2D_OUTLINE_VERTEX_START_CAP);
++}
++
++/* "prev" and "next" are unit vectors pointing from "p0" to the previous and
++ * next vertex. */
++static BOOL d2d_geometry_outline_add_join(struct d2d_geometry *geometry,
++        const D2D1_POINT_2F *prev, const D2D1_POINT_2F *p0, const D2D1_POINT_2F *next)
++{
++    static const D2D1_POINT_2F origin = {0.0f, 0.0f};
++    float cos_angle;
++    unsigned int count;
++
++    /* A straight continuation doesn't need a join. */
++    if (d2d_point_ccw(&origin, prev, next) == 0.0f && d2d_point_dot(prev, next) < 0.0f)
++        return TRUE;
++
++    /* The fan covers the outside of the corner. The sharper the corner, the
++     * more triangles are needed for a round join. */
++    cos_angle = -d2d_point_dot(prev, next);
++    if (cos_angle > 0.866f)
++        count = 3;
++    else if (cos_angle > 0.0f)
++        count = 6;
++    else
++        count = 12;
++
++    return d2d_geometry_outline_add_fan(geometry, p0, prev, next, count, D2D_OUTLINE_VERTEX_JOIN);
++}
++
+ static BOOL d2d_geometry_outline_add_line_segment(struct d2d_geometry *geometry,
+         const D2D1_POINT_2F *p0, const D2D1_POINT_2F *next)
+ {
+@@ -3251,8 +3283,10 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
+         struct d2d_figure *figure, D2D1_FIGURE_END figure_end)
+ {
+     const D2D1_POINT_2F *prev, *p0, *p1, *next, *next_prev;
++    const D2D1_POINT_2F *first = NULL, *first_dir_end = NULL, *last = NULL, *last_dir_end = NULL;
+     size_t bezier_idx, i, vertex_count;
+     enum d2d_vertex_type type;
++    BOOL have_segment = FALSE;
+ 
+     if (!(vertex_count = figure->vertex_count))
+         return TRUE;
+@@ -3285,6 +3319,14 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
+             continue;
+         }
+ 
++        if (!have_segment)
++        {
++            first = p0;
++            first_dir_end = d2d_vertex_type_is_bezier(type) ? &figure->bezier_controls[bezier_idx]
++                    : (i + 1 == figure->vertex_count ? &figure->vertices[0] : &figure->vertices[i + 1]);
++            have_segment = TRUE;
++        }
++
+         /* next: tangent along next segment, at p0.
+          * p1: next vertex. */
+         if (d2d_vertex_type_is_bezier(type))
+@@ -3331,10 +3373,30 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
+             }
+         }
+ 
++        last = p1;
++        last_dir_end = next_prev;
+         p0 = p1;
+         prev = next_prev;
+     }
+ 
++    if (have_segment && figure_end != D2D1_FIGURE_END_CLOSED)
++    {
++        D2D1_POINT_2F dir;
++
++        d2d_point_subtract(&dir, first_dir_end, first);
++        if (!d2d_geometry_outline_add_cap(geometry, first, &dir, FALSE))
++        {
++            ERR("Failed to add start cap.\n");
++            return FALSE;
++        }
++        d2d_point_subtract(&dir, last_dir_end, last);
++        if (!d2d_geometry_outline_add_cap(geometry, last, &dir, TRUE))
++        {
++            ERR("Failed to add end cap.\n");
++            return FALSE;
++        }
++    }
++
+     return TRUE;
+ }
+ 

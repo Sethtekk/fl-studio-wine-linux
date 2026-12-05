@@ -9,6 +9,8 @@
 #   WINEDLLOVERRIDES=d2d1=n wine build/d2d1_fuzz.exe 1 10000
 #   WINEDLLOVERRIDES=d2d1=n wine build/d2d1_fuzz_signedzero.exe 0 10000
 #   WINEDLLOVERRIDES=d2d1=n wine build/d2d1_signed_zero.exe
+#   WINEDLLOVERRIDES=d2d1=n wine build/d2d1_stroke_test.exe out.ppm
+#   WINEDLLOVERRIDES=d2d1=n wine build/d2d1_bigpath.exe 20000
 #   ./d2d1_pathgen.py band 20000 > band.txt && WINEDLLOVERRIDES=d2d1=n wine build/d2d1_runpath.exe band.txt
 
 CC       := x86_64-w64-mingw32-gcc
@@ -16,7 +18,7 @@ CXX      := x86_64-w64-mingw32-g++
 CLAP_INC ?= clap/include
 OUT      := build
 
-all: $(OUT)/clap_guitest.exe $(OUT)/vst2_guitest.exe $(OUT)/d2d1_fuzz.exe $(OUT)/d2d1_strokebench.exe $(OUT)/d2d1_runpath.exe $(OUT)/d2d1_fuzz_signedzero.exe $(OUT)/d2d1_signed_zero.exe
+all: $(OUT)/clap_guitest.exe $(OUT)/vst2_guitest.exe $(OUT)/d2d1_fuzz.exe $(OUT)/d2d1_strokebench.exe $(OUT)/d2d1_runpath.exe $(OUT)/d2d1_fuzz_signedzero.exe $(OUT)/d2d1_signed_zero.exe $(OUT)/d2d1_stroke_test.exe $(OUT)/d2d1_bigpath.exe
 
 $(OUT):
 	mkdir -p $@
@@ -41,6 +43,12 @@ $(OUT)/d2d1_strokebench.exe: d2d1_strokebench.cpp | $(OUT)
 
 $(OUT)/d2d1_runpath.exe: d2d1_runpath.cpp | $(OUT)
 	$(CXX) -O2 -o $@ $< -ld2d1 -static
+
+$(OUT)/d2d1_stroke_test.exe: d2d1_stroke_test.cpp | $(OUT)
+	$(CXX) -O2 -o $@ $< -ld2d1 -lole32 -luuid -lwindowscodecs -static
+
+$(OUT)/d2d1_bigpath.exe: d2d1_bigpath.cpp | $(OUT)
+	$(CXX) -O2 -o $@ $< -ld2d1 -lole32 -luuid -lwindowscodecs -static
 
 clean:
 	rm -rf $(OUT)

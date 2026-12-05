@@ -2,6 +2,8 @@
 
 **File:** `dlls/d2d1/geometry.c` · **Based on:** Wine 11.19 (2026-10-13), applies unchanged to 11.15–11.20 · **Upstream bug:** [60115](https://bugs.winehq.org/show_bug.cgi?id=60115)
 
+The prebuilt DLL also contains a second, separate patch: [stroke styles (line joins and caps)](#stroke-styles-line-joins-and-caps-2026-12-05), `patches/d2d1-stroke-style.patch`, applied on top of this one.
+
 Wine's Direct2D triangulates every filled path geometry (constrained Delaunay triangulation, "CDT"). Plugin interfaces that draw through Direct2D (JUCE 8 plugins such as Serum 2, Ozone 11 and others) regularly produce **degenerate geometry**: duplicate or collinear vertices, coincident Bézier curves. Several places in `geometry.c` never terminate on such input.
 
 **Symptom:** FL Studio freezes as soon as a plugin window is drawn. Audio keeps playing, the GUI is dead (the main thread died of a stack overflow and the process is a zombie, or it spins in an infinite loop). The only way out is `wineserver -k`.
@@ -54,8 +56,8 @@ The old DLL (Wine 11.9) never freed `figure->vertex_types`. Measured: **+17.5 KB
 
 ## The prebuilt DLL
 
-`assets/d2d1.dll.patched` - Wine 11.19 source, x86_64, builtin marker at offset 0x40 zeroed. Built 2026-12-03. The patch also applies to `dlls/d2d1/geometry.c` of Wine 11.23 (with line offsets; that combination was not built).
-- **MD5:** `f4f003c439eea05aaebe856830b16365` (previous builds: 2026-11-26 `9b485ac972415e8a9c07993bff5a4e27`, 2026-10-13 `fd197f30b36451714e5fc5a7afc148c9`)
+`assets/d2d1.dll.patched` - Wine 11.19 source + `d2d1-geometry-fix.patch` + `d2d1-stroke-style.patch`, x86_64, builtin marker at offset 0x40 zeroed. Built 2026-12-05. The geometry patch also applies to `dlls/d2d1/geometry.c` of Wine 11.23 (with line offsets; that combination was not built).
+- **MD5:** `173d192e559f6408350f2a24c9cee57c` (previous builds: 2026-12-03 `f4f003c439eea05aaebe856830b16365` without stroke styles, 2026-11-26 `9b485ac972415e8a9c07993bff5a4e27`, 2026-10-13 `fd197f30b36451714e5fc5a7afc148c9`)
 - Checked in FL Studio 2026 with Serum 2: opening the wavetable editor crashes FL with unpatched Wine 11.23 (2 of 2 runs) and works with this DLL.
 - The launcher copies it into the prefix on the next start if the prefix still has an older one.
 - d2d1 is a pure PE DLL, so it also works with other Wine versions. Rebuilding is worthwhile when upstream fixes bugs in `dlls/d2d1/` (like the leak above).
@@ -65,6 +67,7 @@ The old DLL (Wine 11.9) never freed `figure->vertex_types`. Measured: **+17.5 KB
 ```bash
 # Source tree (for staging: run patchinstall first), then:
 cd wine-X.Y && patch -p1 < .../patches/d2d1-geometry-fix.patch
+patch -p1 < .../patches/d2d1-stroke-style.patch   # made against 11.19; newer versions may need small fix-ups
 mkdir ../build && cd ../build && ../wine-X.Y/configure --enable-win64
 make -j$(nproc) dlls/d2d1/x86_64-windows/d2d1.dll
 cp dlls/d2d1/x86_64-windows/d2d1.dll .../assets/d2d1.dll.patched
@@ -140,6 +143,33 @@ Every commit builds without warnings; over 27 known cases no commit is worse tha
 
 Still open: author identity, Wine's policy on AI-assisted contributions, and the submission itself.
 
+## Stroke styles: line joins and caps (2026-12-05)
+
+Reported in [bug 60115](https://bugs.winehq.org/show_bug.cgi?id=60115) after the signed-zero fix: in Serum 2's wavetable editor, square and pulse shapes had lines sticking out past their edges, and the saw previews had stray diagonal lines. Cause: `DrawGeometry()` ignored the `ID2D1StrokeStyle` completely (`FIXME("Ignoring stroke style")`). Every corner was drawn as an unlimited miter - at acute angles a long spike, at a full reversal a spike of 25 units - and lines had no caps at all.
+
+`patches/d2d1-stroke-style.patch` (`d2d1_private.h`, `geometry.c`, `device.c`):
+
+- **Joins and caps as triangle fans.** When the outline is built, every corner gets a fan of 3, 6 or 12 segments (depending on the angle; straight continuations get none), every end of an open figure a fan of 12. The outline vertex shader places the fan's points from the stroke style in the constant buffer (`line_join`, `miter_limit`, `start_cap`, `end_cap`). The same outline buffer therefore works for every stroke style and stroke width.
+- **All join and cap styles:** MITER (with miter limit), BEVEL, ROUND, MITER_OR_BEVEL; FLAT, SQUARE (half square), ROUND (half circle), TRIANGLE (right isosceles, hypotenuse = stroke width), as documented by Microsoft.
+- **Without a stroke style** the defaults of `D2D1::StrokeStyleProperties()` apply: MITER, limit 10, FLAT caps. Before, corners were unlimited miters.
+- **Assumption:** what plain MITER does beyond the limit is not documented. The patch clips the miter at the limit (MITER_OR_BEVEL bevels instead). Not compared against Windows yet.
+- **32-bit indices.** Geometry faces used 16-bit indices, so an outline with more than 65,536 vertices (an open path with more than ~8,200 line segments, already before this patch) wrapped around and parts of it were drawn with the wrong vertices. The fans add vertices, so the index type is now 32 bits.
+
+Verified:
+
+| Check | Before | After |
+|---|---|---|
+| `tools/d2d1_stroke_test.cpp` (all joins and caps) | every corner a miter, no caps | as documented |
+| `tools/d2d1_bigpath.cpp` zigzag, dark pixels outside the path | ~75,000–165,000 (Wine 11.23) | 0 |
+| same, 20,000 points, pixels inside | 6,660 (index overflow) | 36,120 (= 2,000 points) |
+| Wine test suite, Wine master + series | 17,608 tests, 0 failures | 17,844 tests, 0 failures (2 of 2 runs); unpatched d2d1 fails the new join/cap tests |
+| Wine test suite, 11.19 (prebuilt DLL) | 17,475 / 0 failures | 17,475 / 0 failures (2 of 2 runs) |
+| FL Studio 2026, Serum 2 wavetable editor, square frame | lines ~20 px past the edge, crossed saw previews | edges flush, previews clean, no crash |
+
+Still missing: dash styles (`FIXME("Ignoring dash style")`), caps at the ends of unstroked gaps, and `D2D1_PATH_SEGMENT_FORCE_ROUND_LINE_JOIN`.
+
+The upstream branch has three more commits on top of the nine above: `d2d1: Use 32-bit indices for geometry faces.`, `d2d1: Implement line joins and caps in DrawGeometry().`, `d2d1/tests: Add tests for line joins and caps.` Each builds without warnings.
+
 ## Known remaining limitation
 
-`d2d_device_context_DrawGeometry` ignores stroke styles (dashes, round caps/joins) - Wine draws them as solid lines with default caps. That is a missing feature in Wine, not a crash risk. The launcher sets `WINEDEBUG=fixme-all` because Wine otherwise writes one fixme line per line drawn (measured 11,000 lines/s with a plugin window open).
+`DrawGeometry()` does not draw dash styles yet - Wine draws dashed lines as solid lines. That is a missing feature in Wine, not a crash risk. The launcher keeps `WINEDEBUG=fixme-all`; before the stroke-style patch, Wine wrote one fixme line per line drawn (measured 11,000 lines/s with a plugin window open).

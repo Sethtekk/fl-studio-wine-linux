@@ -54,6 +54,7 @@ Distribution-specific notes (what gets installed, from where): **[docs/installat
 |---|---|---|
 | FL freezes when opening plugin windows (Serum 2, Ozone, …) | endless recursion/loops in Wine's Direct2D triangulation | patched `d2d1.dll` ([details](patches/d2d1-geometry-fix.md)) |
 | Plugin windows use lots of CPU / memory grows | outline paths triangulated needlessly; leak in Wine ≤ 11.9 | same `d2d1.dll`, based on Wine 11.19 |
+| Lines in plugin UIs stick out past corners (Serum 2 wavetable editor) | Wine ignored stroke styles (joins, caps) | same `d2d1.dll` ([details](patches/d2d1-geometry-fix.md#stroke-styles-line-joins-and-caps-2026-12-05)) |
 | UI freezes while audio keeps playing (NVIDIA) | GL deadlock with GLX | OpenGL via EGL (`UseEGL=Y`) |
 | Only 2 inputs, playback too slow/fast | WASAPI limit; buffer ≠ PipeWire quantum | WineASIO + launcher pins the quantum |
 | Opening a second FL window kills everything | launcher ran `wineserver -k` on exit | launcher only cleans up when nothing else uses the prefix |

@@ -4,6 +4,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### d2d1: line joins and caps, Serum 2 wavetable editor lines (2026-12-05)
+- d2d1: `DrawGeometry()` now honours the stroke style's line join, miter limit and start/end caps instead of ignoring it. Corners used to be drawn as unlimited miters, which made lines stick out past the edges of shapes (reported in Wine bug 60115 for Serum 2's wavetable editor: square/pulse frames and crossed lines in the saw previews). Dash styles are still not implemented.
+- d2d1: geometry faces use 32-bit indices; outlines with more than 65,536 vertices (open paths with more than ~8,200 segments) were partly drawn with the wrong vertices.
+- New `patches/d2d1-stroke-style.patch` (on top of the geometry fix) and `assets/d2d1.dll.patched` (MD5 `173d192e`); the launcher installs it on the next start. Verified: Wine test suite unchanged on 11.19 and 236 new join/cap tests passing on master, FL Studio 2026 with Serum 2. One assumption: plain MITER beyond the miter limit is clipped (undocumented, not compared with Windows yet).
+- `tools/d2d1_stroke_test.cpp` (renders all joins and caps) and `tools/d2d1_bigpath.cpp` (zigzag path, counts stray pixels).
+
 ### d2d1: signed zeros, Serum 2 wavetable editor (2026-12-03)
 - d2d1: vertices that only differ in the sign of zero (`-0.0` / `0.0`) are now treated as the same vertex in all three duplicate checks. This is what crashed FL with unpatched Wine when Serum 2's wavetable editor was opened (reported in Wine bug 60115, comment 5); the previous DLL already survived it, this one avoids the degenerate geometry altogether.
 - d2d1: a figure vertex missing from the sorted vertex list (seen with NaN coordinates) no longer leads to a page fault; the geometry's fill fails with `E_FAIL` instead.
